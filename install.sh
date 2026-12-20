@@ -197,7 +197,8 @@ UPGRADE=0
 [ -f "$INSTALL_DIR/server.py" ] && UPGRADE=1
 # The install step replaces everything in $INSTALL_DIR except data/, so only ever install into an
 # existing dashboard install or an empty (or new) folder, never one holding other files.
-if [ "$UPGRADE" = 0 ] && [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null)" ]; then
+# (data/ alone is fine: an earlier run that failed before copying the files leaves just that.)
+if [ "$UPGRADE" = 0 ] && [ -d "$INSTALL_DIR" ] && [ -n "$(ls -A "$INSTALL_DIR" 2>/dev/null | grep -vx data)" ]; then
   die "$INSTALL_DIR isn't empty and isn't a Near Node Dashboard install (no server.py); pick a new or empty folder"
 fi
 if [ "$UPGRADE" = 1 ] && [ "$DRY_RUN" = 0 ] && systemctl is-active --quiet "$SERVICE_NAME" 2>/dev/null; then

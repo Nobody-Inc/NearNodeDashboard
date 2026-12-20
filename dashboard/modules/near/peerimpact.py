@@ -15,9 +15,11 @@ value doesn't count.
 This shows timing, not cause: anything that happened at the same moment looks the same. To keep
 that honest, each incident records how many other peers joined within CO_JOIN_SEC (with several,
 the incident is "ambiguous" and never alerts by itself), and when a flagged peer later leaves, the
-same signal is checked again: if it recovers, that is much stronger evidence. Alerts only fire for
-peers that are connected now and either did this more than once or the node recovered after they
-left a previous time."""
+same signal is checked again. It counts as "recovered" only if the node was still slow right up to
+the moment the peer left and got better once it was gone; a slowdown that ended on its own while
+the peer stayed is recorded as such and says nothing against the peer. Alerts only fire for peers
+that are connected now and either did this more than once or the node recovered after they left a
+previous time."""
 
 import time
 from collections import namedtuple
@@ -47,6 +49,9 @@ MIN_EXPECTED = 5         # duties expected in a span before a missed % means any
 CO_JOIN_SEC = 120        # other joins this close to the join make it ambiguous...
 AMBIGUOUS_CO_JOINS = 3   # ...from this many on
 RECOVERED_SHARE = 0.5    # after the peer left, the signal fell back at least this share of the rise
+# peer_impact.recovered: 1 = got better once the peer left; 0 = still slow after it left;
+# -1 = the slowdown had already ended before the peer left (says nothing either way); NULL = no data.
+RECOVERED, NOT_RECOVERED, ENDED_BEFORE_LEAVE = 1, 0, -1
 STARTUP_LOOKBACK_SEC = 2 * 3600   # on start, (re)evaluate joins this far back (idempotent)
 ALERT_HISTORY_SEC = 24 * 3600     # incidents counted for alerts
 MAX_PEER_ALERTS = 5
@@ -170,8 +175,16 @@ class PeerImpact:
                                 (pid, ts)).fetchone()[0]
             if sig is None or left is None or left + window > now:
                 continue
+            # How the signal was just before the peer left (never reaching back before the join)...
+            still = signal_value(conn, sig, max(ts, left - window), left)
+            # ...and once it was gone.
             value = signal_value(conn, sig, left, left + window)
-            recovered = None if value is None else int(value <= base + (after - base) * (1 - RECOVERED_SHARE))
+            if still is None or value is None:
+                recovered = None
+            elif not is_worse(sig, base, still):
+                recovered = ENDED_BEFORE_LEAVE
+            else:
+                recovered = RECOVERED if value <= base + (still - base) * (1 - RECOVERED_SHARE) else NOT_RECOVERED
             updates.append((left, value, recovered, ts, pid, key))
         if updates:
             conn.executemany("UPDATE peer_impact SET left_ts = ?, after_leave = ?, recovered = ? "
@@ -207,8 +220,9 @@ class PeerImpact:
                                    "baseline": base, "after": after, "after_leave": after_leave, "recovered": rec})
         out = list(by_join.values())[:limit]
         for inc in out:
-            recs = [s["recovered"] for s in inc["signals"] if s["recovered"] is not None]
-            inc["recovered"] = (any(recs) if recs else None)
+            recs = {s["recovered"] for s in inc["signals"]}
+            inc["recovery"] = ("recovered" if RECOVERED in recs else "not_recovered" if NOT_RECOVERED in recs
+                               else "ended_before_leave" if ENDED_BEFORE_LEAVE in recs else None)
         return out
 
     def per_peer(self, incidents):
@@ -218,7 +232,8 @@ class PeerImpact:
             p = out.setdefault(inc["peer_id"], {"incidents": 0, "clear": 0, "recovered": 0, "last": None, "signals": []})
             p["incidents"] += 1
             p["clear"] += 0 if inc["ambiguous"] else 1
-            p["recovered"] += 1 if inc["recovered"] else 0
+            # A recovery only counts for an incident that pointed at this peer in the first place.
+            p["recovered"] += 1 if inc["recovery"] == "recovered" and not inc["ambiguous"] else 0
             p["last"] = max(p["last"] or 0, inc["ts"])
             for s in inc["signals"]:
                 if s["label"] not in p["signals"]:
@@ -233,6 +248,8 @@ class PeerImpact:
         now = time.time() if now is None else now
         incidents = self.incidents(conn, now - ALERT_HISTORY_SEC, limit=1000)
         names = {i["peer_id"]: i["account_id"] or i["ip"] or i["peer_id"][:16] for i in incidents}
+        window = self.window_sec()
+        clear = [i for i in incidents if not i["ambiguous"]]
         out = []
         for pid, p in sorted(self.per_peer(incidents).items(), key=lambda kv: -kv[1]["clear"]):
             if pid not in connected_ids or not p["clear"]:
@@ -243,7 +260,10 @@ class PeerImpact:
                           + (f", and recovered after it left ({times(p['recovered'])})" if p["recovered"] else "")
                           + ". It's connected now; see Peers → Joined before a slowdown.")
                 out.append(alert(f"peer_impact_{pid[:24]}", "warning", f"Peer {names[pid]} may be slowing the node", detail))
-            elif now - p["last"] < 3600:
+            elif now - p["last"] < 3600 and not any(i["peer_id"] != pid and abs(i["ts"] - p["last"]) <= window
+                                                   for i in clear):
+                # One slowdown flags every peer that joined shortly before it; with more than one,
+                # it doesn't point at this peer, so no alert (they're all listed on the page).
                 out.append(alert(f"peer_impact_{pid[:24]}", "info", f"Performance dropped after {names[pid]} connected",
                                  f"{what} got worse in the {self.window_sec() // 60} minutes after it joined. "
                                  "Could be a coincidence; it's flagged if it happens again."))

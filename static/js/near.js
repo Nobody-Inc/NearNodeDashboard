@@ -282,9 +282,12 @@ function renderImpact() {
     const name = i.account_id || p?.account_id;
     const now = p?.connected ? `<span class="tag bad">connected now</span>` : "";
     const sigs = i.signals.map(s => `${esc(s.label)}: ${fmtSignal(s.baseline, s.unit)} → <b>${fmtSignal(s.after, s.unit)}</b>`).join("<br>");
+    const ago = i.left_ts != null ? `<br><span class="muted">left ${fmtDur(Date.now() / 1000 - i.left_ts)} ago</span>` : "";
     const left = i.left_ts == null ? `<span class="muted">${p?.connected ? "still connected" : "not yet checked"}</span>`
-      : i.recovered ? `<span style="color:var(--good)">recovered</span><br><span class="muted">left ${fmtDur(Date.now() / 1000 - i.left_ts)} ago</span>`
-      : i.recovered === false ? `didn't recover<br><span class="muted">so probably not this peer</span>` : `<span class="muted">not enough data</span>`;
+      : i.recovery === "recovered" ? `<span style="color:var(--good)">recovered once it left</span>${ago}`
+      : i.recovery === "not_recovered" ? `still slow after it left${ago}<br><span class="muted">so probably not this peer</span>`
+      : i.recovery === "ended_before_leave" ? `slowdown ended while it was still connected${ago}<br><span class="muted">so probably not this peer</span>`
+      : `<span class="muted">not enough data</span>${ago}`;
     return `<tr>
       <td><span title="${esc(new Date(i.ts * 1000).toLocaleString())}">${fmtDur(Date.now() / 1000 - i.ts)} ago</span></td>
       <td>${name ? esc(name) : `<span class="muted">unknown</span>`}${now}<br><span class="muted mono">${esc(i.ip || "")}</span> <span class="muted mono" title="${esc(i.peer_id)}">${esc((i.peer_id || "").slice(0, 16))}…</span></td>
