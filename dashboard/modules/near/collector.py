@@ -319,7 +319,11 @@ class NearCollector:
                                             ELSE excluded.connected_since END,
                      connected = 1""",
                 [(pid, *current[pid], now, now, now) for pid in dirty])
-        if leaves:
+        if leaves and baseline:
+            # They left while we weren't watching (dashboard down, collection paused, other RPC
+            # node): the stored last_seen is the last time we actually saw them, so keep it.
+            conn.executemany("UPDATE peers_seen SET connected = 0 WHERE peer_id = ?", [(pid,) for pid in leaves])
+        elif leaves:
             # last seen = the previous sample, when the peer was still connected
             left_at = self._prev_peer_sample or now
             conn.executemany("UPDATE peers_seen SET connected = 0, last_seen = ? WHERE peer_id = ?",

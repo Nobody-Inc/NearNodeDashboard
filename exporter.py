@@ -23,8 +23,8 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler
 from urllib.parse import parse_qs, urlparse
 
-from dashboard.core.httpserver import REQUEST_TIMEOUT_SEC, content_security_policy, make_server
-from dashboard.core.util import MAX_RPC_RESPONSE_BYTES, finite as num
+from dashboard.core.httpserver import REQUEST_TIMEOUT_SEC, allowed_hosts, content_security_policy, host_of, make_server
+from dashboard.core.util import MAX_RPC_RESPONSE_BYTES, finite as num, valid_ip
 from dashboard.core.version import APP_VERSION
 
 VERSION = APP_VERSION
@@ -475,7 +475,7 @@ tick(); setInterval(tick, 1000);
 </script></body></html>"""
 
 
-def make_handler(exp, token):
+def make_handler(exp, token, hosts=None):
     class Handler(BaseHTTPRequestHandler):
         timeout = REQUEST_TIMEOUT_SEC
         server_version = "NearNodeExporter"
@@ -504,9 +504,20 @@ def make_handler(exp, token):
             given = auth[7:].strip() if auth.lower().startswith("bearer ") else (q.get("token") or [""])[0]
             return hmac.compare_digest(given.encode(), token.encode())
 
+        def _host_ok(self):
+            """Without a token, block DNS rebinding as the dashboard does: the Host header must be
+            this machine (by name, or an --allow-host name) or an IP literal. With a token this
+            isn't needed (a rebinding page can't know the token), so scrapers may use any name."""
+            if token or hosts is None:
+                return True
+            host = host_of(self.headers.get("Host"))
+            return host in hosts or valid_ip(host) is not None
+
         def do_GET(self):
             u = urlparse(self.path)
             q = parse_qs(u.query)
+            if u.path != "/healthz" and not self._host_ok():
+                return self._send(403, "Host not allowed (see --allow-host)\n", "text/plain; charset=utf-8")
             if u.path == "/healthz":
                 ok = exp.meta["up"] == 1
                 return self._send(200 if ok else 503, "ok\n" if ok else (exp.meta["error"] or "down") + "\n",
@@ -555,6 +566,9 @@ def main():
                          f"(clamped to {MIN_INTERVAL}-{MAX_INTERVAL}s)")
     ap.add_argument("--token-file", help="file holding the access token; requests then need "
                                          "'Authorization: Bearer <token>' (or ?token=)")
+    ap.add_argument("--allow-host", action="append", default=[], metavar="NAME",
+                    help="extra hostname the exporter may be reached by when no token is set (e.g. the "
+                         "DNS name in your scrape config); this machine's names and IP addresses are always allowed")
     ap.add_argument("--per-peer", action="store_true", help="also export per-peer ping metrics (one series per peer)")
     args = ap.parse_args()
 
@@ -574,7 +588,7 @@ def main():
     stop = threading.Event()
     exp.poll_once()  # first snapshot before serving
     threading.Thread(target=exp.run, args=(stop,), daemon=True).start()
-    server = make_server(args.host, args.port, make_handler(exp, token))
+    server = make_server(args.host, args.port, make_handler(exp, token, allowed_hosts(args.host, args.allow_host)))
     print(f"Near Node exporter listening on {args.host}:{args.port}, reading {args.dashboard} "
           f"(interval {interval}, token {'required' if token else 'NOT set: anyone who can reach the port can read it'})",
           flush=True)

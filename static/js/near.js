@@ -552,7 +552,9 @@ registerModule({
     const n = data.near || {};
     const lag = lastOf(n.block_lag_sec);
     let vStatus = esc(L.validator_status || "—"), vDetail = esc(L.validator_account_id || "no account configured");
-    if (L.kickout_reason) vDetail += " · kicked last epoch: " + esc(Object.keys(L.kickout_reason)[0]);
+    // Reasons without details are plain strings ("Unstaked"); the others are {"NotEnoughBlocks": {...}}.
+    const kick = L.kickout_reason;
+    if (kick) vDetail += " · kicked last epoch: " + esc(typeof kick === "string" ? kick : Object.keys(kick)[0]);
     else if (L.validator_status === "Active") vDetail += (L.in_next_epoch ? " · in next epoch" : " · NOT in next epoch");
     const uptime = isNum(L.uptime_pct) ? fmtPct(L.uptime_pct, 2) : "—";
     const stake = lastOf(n.stake), seat = lastOf(n.seat_price);

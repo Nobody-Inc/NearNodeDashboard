@@ -267,6 +267,7 @@ class HealthMonitor:
     errors/warnings) are handed to the next sample once, so bucket sums are correct."""
 
     SCHEDULE = {"dns": 60, "network": 60, "clock": 300, "logs": 300, "ipmi": 300, "smart": 21600, "patches": 21600}
+    SLOW_CHECKS = ("ipmi", "smart", "patches")   # run in their own thread (see run)
 
     def __init__(self, config, on_change=None, virtualization=None):
         self.config = config
@@ -323,9 +324,14 @@ class HealthMonitor:
             errs = journal_count(["-p", "err"], since, now)
             warns = journal_count(["-p", "warning..warning"], since, now)
             with self.lock:
-                for k, v in (("failed_logins", failed), ("sys_log_errors", errs), ("sys_log_warnings", warns)):
-                    if v is not None:
-                        self.pending[k] = self.pending.get(k, 0) + v
+                if not self.config.get("collect_system"):
+                    # No system samples are stored, so nothing would take these counts; queueing
+                    # them would dump the whole pause into one sample when collection resumes.
+                    self.pending = {}
+                else:
+                    for k, v in (("failed_logins", failed), ("sys_log_errors", errs), ("sys_log_warnings", warns)):
+                        if v is not None:
+                            self.pending[k] = self.pending.get(k, 0) + v
             self._set("logs", {"status": "na" if failed is None and errs is None else "pass",
                                "failed_logins": failed, "errors": errs, "warnings": warns,
                                "detail": "journal not readable" if errs is None else
@@ -345,20 +351,35 @@ class HealthMonitor:
             "virtual": v.get("virtual"), "kind": v.get("kind"), "type": v.get("type"),
             "detail": v.get("detail", "") + (". Hardware checks (SMART, temperatures, fans, IPMI) are skipped: "
                                                "the host's hardware isn't visible from here." if v.get("virtual") else "")})
+        # The slow checks (minutes for a package-list scan, 30 s per SMART drive) get their own
+        # thread, so they never hold up the minute-by-minute DNS/gateway checks whose values go
+        # into every sample and feed the network alerts.
+        threading.Thread(target=self._slow_loop, args=(stop,), daemon=True).start()
+        self._loop(stop, [n for n in self.SCHEDULE if n not in self.SLOW_CHECKS], fast=True)
+
+    def _slow_loop(self, stop):
         try:
             self._set("last_boot", last_boot_status())
         except Exception as e:
             self._set("last_boot", {"status": "na", "detail": f"check failed: {e}"})
+        self._loop(stop, [n for n in self.SCHEDULE if n in self.SLOW_CHECKS])
+
+    def _loop(self, stop, names, fast=False):
         while not stop.is_set():
             if self.config.get("collect_health"):
                 now = time.time()
-                for name, every in self.SCHEDULE.items():
+                for name in names:
                     if self.virtual and name in HARDWARE_CHECKS:
                         continue
-                    if now - self.last_run.get(name, 0) >= every:
+                    if now - self.last_run.get(name, 0) >= self.SCHEDULE[name]:
                         self.last_run[name] = now
                         try:
                             self.run_check(name)
                         except Exception as e:
                             self._set(name, {"status": "na", "detail": f"check failed: {e}"})
+            elif fast:
+                # Paused: the journal counts restart from now, not from before the pause.
+                self.logs_since = time.time()
+                with self.lock:
+                    self.pending = {}
             stop.wait(5)

@@ -102,6 +102,8 @@ Example Prometheus job:
 
 `near_node_exporter_last_update_timestamp_seconds` and `near_node_exporter_next_update_timestamp_seconds` show how fresh the data is, so you can alert on stale data. Per-peer ping series are off by default (one series per peer); add `--per-peer` to the exporter's `ExecStart` line to enable them. Re-running the installer keeps the exporter; `--without-exporter` removes it.
 
+If you run `exporter.py` yourself without `--token-file`, it only answers requests addressed to an IP address, `localhost` or this machine's hostname, as the dashboard does. This blocks DNS-rebinding attacks. To scrape it by another DNS name, add `--allow-host that.name`. With a token (which the installer always sets up), any name works.
+
 ### Which version is installed
 
 The page footer shows the release and the git commit the dashboard was installed from, e.g. `v1.1.0 · d7a37cc (2026-11-08)`. The commit links to GitHub, so you can compare it with the latest there. The exporter publishes the same as `near_node_dashboard_info`.
