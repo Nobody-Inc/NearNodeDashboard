@@ -190,6 +190,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 td .muted { color: var(--muted); font-size: 12px; }
 td .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); margin-left: 6px; }
+.tag.bad { color: var(--warning); border-color: var(--warning); }
+#impactTable td.sig { line-height: 1.6; }
 .pct-warn { font-weight: 600; }
 tr.gone td { opacity: 0.55; }
 tr.gone:hover td { opacity: 0.85; }
@@ -377,6 +379,20 @@ tr.gone:hover td { opacity: 0.85; }
       <tbody><tr><td colspan="13" class="muted">Loading peers…</td></tr></tbody>
     </table>
   </div>
+  <h3 class="card-t" style="margin:18px 0 4px">Joined before a slowdown <span class="muted" id="impactInfo" style="font-weight:400"></span></h3>
+  <div class="table-wrap">
+    <table id="impactTable">
+      <thead><tr>
+        <th>Joined</th>
+        <th>Peer</th>
+        <th title="What got worse in the minutes after the peer joined, compared with before">Got worse after it joined</th>
+        <th class="num" title="Other peers that joined within 2 minutes; with 3 or more the timing doesn't point at one peer">Joined at the same time</th>
+        <th title="When the peer later left, did the signal fall back?">After it left</th>
+      </tr></thead>
+      <tbody><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+    </table>
+  </div>
+  <p class="card-s" style="margin-top:8px">Each peer join is checked once its window has passed. Performance in the window after the join is compared with the half hour before it. A signal counts only if it got clearly worse (both by an amount and by a ratio), wasn't already getting worse in the 5 minutes before the join, and the peer stayed for at least half the window. This shows timing, not cause. It's strongest when a peer does it repeatedly, or performance recovers when it leaves. ⚠ on a peer's name marks one with incidents in the selected range.</p>
   <p class="card-s" style="margin-top:8px">Names come from matching each peer's node key against <code>known_producers</code>. Peers that aren't validators have no name. Block, chunk and endorsement figures are for the current epoch (produced ÷ expected). ⚠ means below 95%, ✕ means below 80%. Ping columns cover the selected time range and are measured from this server. <span id="pingInfo"></span></p>
   </div>
   </section>
@@ -522,6 +538,17 @@ tr.gone:hover td { opacity: 0.85; }
     <div class="field" data-module="near">
       <label for="c-ptimeout">Ping timeout (ms)</label>
       <input type="number" id="c-ptimeout" name="ping_timeout_ms" min="100" max="10000" required>
+    </div>
+    <div class="row2" data-module="near">
+      <div class="field" data-module="near">
+        <label><input type="checkbox" name="peer_impact_enabled"> Flag peers that join before a slowdown</label>
+        <small>Compares performance after each peer joins with before. Needs peer collection.</small>
+      </div>
+      <div class="field" data-module="near">
+        <label for="c-piwin">Minutes to watch after a join</label>
+        <input type="number" id="c-piwin" name="peer_impact_window_minutes" min="5" max="120" required>
+        <small>neard metrics need at least 3 reads in this window.</small>
+      </div>
     </div>
     <div class="row2" data-module="near">
       <div class="field" data-module="near">

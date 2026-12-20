@@ -160,6 +160,12 @@ Settings are stored in `config.json` (created on first run). You can change them
 
 neard's own metrics are read from its Prometheus endpoint (`<rpc_url>/metrics`) every `metrics_interval_seconds` (60 s; 1s mode doesn't change it). On mainnet the endpoint returns about 3 MB, which is nothing for a dashboard on the node but adds up if it reads a remote node, so lengthen the interval there. They raise alerts for witness validation failures, endorsements being rejected, finality lagging, losing all tier-1 connections, a database compaction backlog, and protocol upgrades (critical when the next epoch needs a protocol this neard doesn't support; a warning when stake starts voting for one).
 
+**Peers that join before a slowdown.** Each time a peer connects, the dashboard waits `peer_impact_window_minutes` (15) and compares the node's performance in that window with the half hour before the join. It checks missed blocks/chunks/endorsements, block lag, RPC latency, rejected chunk endorsements, state witness round trip, block processing time, finality lag and median peer ping. A signal counts only if it got clearly worse (both by an amount and by a ratio), wasn't already getting worse in the 5 minutes before the join, and the peer stayed for at least half the window. Flagged joins are listed under **Peers → Joined before a slowdown**, and the peer gets a ⚠ tag in the peers table. This shows timing, not cause, so two things make it stronger:
+- If 3 or more other peers joined within 2 minutes, the incident is marked *timing unclear* and never alerts by itself.
+- When a flagged peer leaves, the same signal is checked again after it's gone, and the incident shows whether the node *recovered*.
+
+A warning alert fires for a peer that is connected now and either came before a slowdown twice in 24 hours, or the node recovered after it left a previous time. A single clear incident in the last hour is an info alert. The neard-metrics signals need at least 3 `/metrics` reads in the window, so keep `metrics_interval_seconds` at or below a third of it.
+
 Every chart marks the start of each new epoch in the selected range with a dashed vertical line labelled with the epoch number, so you can see whether a change lines up with an epoch boundary.
 
 ## Host health: USE, RED and alerts
@@ -186,6 +192,7 @@ The **NEAR node** section starts with RED tiles for neard: **Rate** (blocks/s), 
 - missed blocks or chunks, or not in the next epoch;
 - slow RPC or very few peers;
 - neard logging errors;
+- a connected peer that keeps joining right before the node slows down;
 - a filesystem 85%/90% full (space or inodes);
 - high disk latency, OOM kills, swapping, almost no memory left;
 - high TCP retransmits or packet errors;
@@ -236,6 +243,8 @@ Cheap metrics are sampled with every collection; slower checks run on their own 
 | `ping_method` | `icmp` | `icmp` uses the system `ping` command. `tcp` times a TCP connection to the peer's NEAR port (24567), which works when a peer blocks ICMP |
 | `ping_interval_seconds` | `60` | Seconds between ping rounds. 1s mode doesn't change this |
 | `ping_timeout_ms` | `2000` | How long to wait before counting a ping as lost |
+| `peer_impact_enabled` | `true` | Flag peers whose connection is followed by the node getting slower (needs `collect_peers`; see [What it collects](#what-it-collects)) |
+| `peer_impact_window_minutes` | `15` | How long after each join to watch, compared with the half hour before it (5–120) |
 
 Command-line options: `--host` (bind address, default `0.0.0.0`; `::` for IPv4+IPv6; `127.0.0.1` for local only), `--port`, `--config`, and `--allow-host NAME` (repeatable).
 

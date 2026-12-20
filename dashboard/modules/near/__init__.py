@@ -16,6 +16,8 @@ from dashboard.modules.near.collector import NEAR_COLS, NearCollector, epoch_mar
 from dashboard.modules.near.hostchecks import run_host_checks
 from dashboard.modules.near.logs import LogCollector
 from dashboard.modules.near.nodemetrics import NEARD_COLS, NodeMetrics
+from dashboard.modules.near import peerimpact
+from dashboard.modules.near.peerimpact import PeerImpact
 from dashboard.modules.near.pinger import PING_COLS, Pinger
 
 
@@ -76,6 +78,10 @@ class NearModule(Module):
         "collect_metrics": Setting(True, boolean),
         "metrics_url": Setting("", url(required=False)),          # blank = <rpc_url>/metrics
         "metrics_interval_seconds": Setting(60, integer(15, 3600)),  # not affected by fast_mode
+        # Flag peers whose connection is followed by the node getting slower (see peerimpact.py):
+        # performance in the `window` minutes after each join is compared with before it.
+        "peer_impact_enabled": Setting(True, boolean),
+        "peer_impact_window_minutes": Setting(15, integer(5, 120)),
     }
     series = {"near": NEAR_COLS, "ping_rounds": PING_COLS, "neard": NEARD_COLS}
     aggregations = {**{c: "MAX" for c in ("block_height", "epoch_height", "max_peers", "blocks_produced",
@@ -106,9 +112,9 @@ class NearModule(Module):
         # One row per change of neard version/build or protocol numbers (never pruned; it's tiny).
         """CREATE TABLE IF NOT EXISTS version_history (
         ts REAL, version TEXT, build TEXT, protocol_version INTEGER, latest_protocol_version INTEGER)""",
-    ]
+    ] + peerimpact.SCHEMA
     retention = [f"DELETE FROM {t} WHERE ts < ?" for t in ("near", "ping_rounds", "peer_pings", "peer_events", "node_logs", "neard")] \
-        + ["DELETE FROM peers_seen WHERE connected = 0 AND last_seen < ?"]
+        + ["DELETE FROM peers_seen WHERE connected = 0 AND last_seen < ?"] + peerimpact.RETENTION
 
     def __init__(self, app):
         super().__init__(app)
@@ -117,6 +123,7 @@ class NearModule(Module):
         self.pinger = Pinger(self.config, self.near)
         self.logs = LogCollector(self.config)
         self.nodemetrics = NodeMetrics(self.config)
+        self.impact = PeerImpact(self.config)
         self.host_checks = {"time": None, "running": True, "items": []}  # filled once at startup
 
     def start(self, stop):
@@ -127,6 +134,7 @@ class NearModule(Module):
         threading.Thread(target=self.pinger.run, args=(self.app.db_path, stop), daemon=True).start()
         threading.Thread(target=self.logs.run, args=(self.app.db_path, stop), daemon=True).start()
         threading.Thread(target=self._metrics_loop, args=(stop,), daemon=True).start()
+        threading.Thread(target=self.impact.run, args=(self.app.db_path, stop), daemon=True).start()
 
         def host_checks():  # once per service start, off the main thread (firewall tools can be slow)
             self.host_checks = run_host_checks(cfg, self.near, stop=stop)
@@ -194,10 +202,15 @@ class NearModule(Module):
 
         def peers():
             table = req.with_conn(lambda c: self.near.peers_table(c, rng))
+            incidents = req.with_conn(lambda c: self.impact.incidents(c, time.time() - rng))
+            by_peer = self.impact.per_peer(incidents)
             ping, ping_bucket = self._ping_stats(req)
             for row in table["peers"]:
                 row["ping"] = self.pinger.lookup(ping, row["ip"], row["port"])
+                row["impact"] = by_peer.get(row["peer_id"])
             cfg = self.config.snapshot()
+            table["impact"] = {"enabled": self.impact.enabled(), "window_minutes": cfg["peer_impact_window_minutes"],
+                               "status": self.impact.status, "incidents": incidents}
             table["ping"] = {"enabled": cfg["ping_enabled"], "method": cfg["ping_method"],
                              "interval": cfg["ping_interval_seconds"], "error": self.pinger.error,
                              "last_round": self.pinger.last_round, "bucket": ping_bucket}
@@ -253,6 +266,9 @@ class NearModule(Module):
         for item in (self.host_checks or {}).get("items", []):
             if item.get("status") == "fail":
                 add(f"hostcheck_{item.get('id')}", "warning", f"Host check failed: {item.get('title')}", item.get("detail", ""))
+        # ---- peers whose connection was followed by the node getting slower
+        if cfg["collect_peers"]:
+            out += self.impact.alerts(ctx.conn, {p.get("id") for p in self.near.active_peers})
         # ---- neard /metrics: endorsement health, finality, tier-1 peers, database, protocol upgrade
         if cfg["collect_metrics"]:
             out += self._metrics_alerts(ctx)

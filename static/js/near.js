@@ -211,6 +211,7 @@ function sessionCell(p) {
 function renderPeers() {
   const tbody = document.querySelector("#peerTable tbody");
   if (!peers) return;
+  renderImpact();
   const q = document.getElementById("peerSearch").value.trim().toLowerCase();
   const onlyV = document.getElementById("peerValidatorsOnly").checked;
   const showGone = document.getElementById("peerShowGone").checked;
@@ -238,7 +239,10 @@ function renderPeers() {
     return;
   }
   tbody.innerHTML = rows.map(p => {
-    const tag = (!p.connected ? `<span class="tag">disconnected</span>` : "") +
+    const im = p.impact;
+    const tag = (im ? `<span class="tag bad" title="${esc(`Performance got worse after this peer joined (${im.incidents}× in range` +
+        (im.recovered ? `, recovered after it left ${im.recovered}×` : "") + `): ${im.signals.join(", ")}`)}">⚠ slowdown after join${im.incidents > 1 ? ` ×${im.incidents}` : ""}</span>` : "") +
+      (!p.connected ? `<span class="tag">disconnected</span>` : "") +
       (p.validator === "next" ? `<span class="tag">next epoch</span>` : p.slashed ? `<span class="tag">slashed</span>` : "");
     const name = p.account_id ? `${esc(p.account_id)}${tag}`
       : `<span class="muted">unknown</span>${tag}`;
@@ -256,6 +260,39 @@ function renderPeers() {
     : `Method: ${pi.method === "tcp" ? "TCP connect to the peer's port" : "ICMP"}, one round every ${pi.interval}s` +
       (lr ? `, last round ${new Date(lr.time * 1000).toLocaleTimeString()}: ${lr.replied}/${lr.peers} replied.` : ", first round pending.") +
       (pi.error ? ` Error: ${pi.error}` : "");
+}
+// Peers whose joining was followed by the node getting slower (dashboard/modules/near/peerimpact.py).
+function fmtSignal(v, unit) {
+  if (!isNum(v)) return "—";
+  return unit === "ms" ? fmtMs(v) : unit === "%" ? fmtPct(v, 1) : unit === "s" ? fmtDur(v) : `${fmtNum(v, 1)} ${esc(unit)}`;
+}
+function renderImpact() {
+  const tbody = document.querySelector("#impactTable tbody"), info = document.getElementById("impactInfo");
+  const im = peers?.impact;
+  if (!tbody || !im) return;
+  info.textContent = !im.enabled ? "· off (Settings)" : `· ${im.window_minutes} min after each join vs. before` +
+    (im.status?.error ? ` · error: ${im.status.error}` : im.status?.last_run ? "" : " · first check pending");
+  const names = Object.fromEntries((peers.peers || []).map(p => [p.peer_id, p]));
+  if (!im.incidents.length) {
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">${im.enabled ? "No peer joins were followed by a slowdown in this range." : "Turned off."}</td></tr>`;
+    return;
+  }
+  tbody.innerHTML = im.incidents.map(i => {
+    const p = names[i.peer_id];
+    const name = i.account_id || p?.account_id;
+    const now = p?.connected ? `<span class="tag bad">connected now</span>` : "";
+    const sigs = i.signals.map(s => `${esc(s.label)}: ${fmtSignal(s.baseline, s.unit)} → <b>${fmtSignal(s.after, s.unit)}</b>`).join("<br>");
+    const left = i.left_ts == null ? `<span class="muted">${p?.connected ? "still connected" : "not yet checked"}</span>`
+      : i.recovered ? `<span style="color:var(--good)">recovered</span><br><span class="muted">left ${fmtDur(Date.now() / 1000 - i.left_ts)} ago</span>`
+      : i.recovered === false ? `didn't recover<br><span class="muted">so probably not this peer</span>` : `<span class="muted">not enough data</span>`;
+    return `<tr>
+      <td><span title="${esc(new Date(i.ts * 1000).toLocaleString())}">${fmtDur(Date.now() / 1000 - i.ts)} ago</span></td>
+      <td>${name ? esc(name) : `<span class="muted">unknown</span>`}${now}<br><span class="muted mono">${esc(i.ip || "")}</span> <span class="muted mono" title="${esc(i.peer_id)}">${esc((i.peer_id || "").slice(0, 16))}…</span></td>
+      <td class="sig">${sigs}</td>
+      <td class="num">${esc(i.co_joins ?? 0)}${i.ambiguous ? `<br><span class="muted">timing unclear</span>` : ""}</td>
+      <td>${left}</td>
+    </tr>`;
+  }).join("");
 }
 document.querySelector("#peerTable thead").addEventListener("click", e => {
   const th = e.target.closest("th[data-sort]"); if (!th) return;
