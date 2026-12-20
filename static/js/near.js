@@ -111,7 +111,7 @@ card({ id: "peerping", group: "node", title: "Peer ping", sub: "Round-trip time 
 card({ id: "latency", group: "node", title: "RPC latency", sub: "Round trip for /status", src: "near",
   fmt: v => isNum(v) ? v.toFixed(0) + " ms" : "—", series: [{ key: "rpc_latency_ms", label: "Latency", color: "--s1" }] });
 
-card({ id: "uptime", group: "validator", title: "Production this epoch", sub: "Produced ÷ expected", src: "near",
+card({ id: "uptime", group: "validator", title: "Production this epoch", sub: "Produced ÷ expected", src: "near", epochReset: true,
   fmt: v => fmtPct(v, 2), axisFmt: v => v + "%", beginAtZero: false, yMax: 100,
   series: [{ key: "blocks_pct", label: "Blocks", color: "--s1" }, { key: "chunks_pct", label: "Chunks", color: "--s2" },
            { key: "endorsements_pct", label: "Endorsements", color: "--s3" }],
@@ -129,7 +129,7 @@ card({ id: "stake", group: "validator", title: "Stake vs seat price", src: "near
     const d = st[0].last - st[0].first;
     return `<span>stake change ${d >= 0 ? "+" : "−"}${fmtNear(Math.abs(d))}</span>` + (st[1] ? `<span>margin ${fmtNear(st[0].last - st[1].last)}</span>` : "");
   } });
-card({ id: "epoch", group: "validator", title: "Epoch progress", src: "near", fmt: v => fmtPct(v), axisFmt: v => v + "%", yMax: 100,
+card({ id: "epoch", group: "validator", title: "Epoch progress", src: "near", epochReset: true, fmt: v => fmtPct(v), axisFmt: v => v + "%", yMax: 100,
   series: [{ key: "epoch_progress_pct", label: "Progress", color: "--s1" }],
   subFn: src => { const e = lastOf(src.epoch_height); return isNum(e) ? `epoch ${e}` : ""; },
   trend: () => latest?.epoch_blocks_remaining != null ? `<span>${fmtNum(latest.epoch_blocks_remaining)} blocks remaining</span>` : "" });

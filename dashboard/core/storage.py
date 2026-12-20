@@ -149,12 +149,22 @@ def release_free_pages(conn):
         conn.commit()
 
 
-def db_query(conn, table, cols, since, bucket):
+def db_query(conn, table, cols, since, bucket, splits=()):
+    """Samples combined into time buckets. Each point's time ("t") is the average time of the
+    samples in it, not the bucket start, so a change is drawn where it happened (a bucket-start
+    time draws it up to one bucket early, and off an epoch line by as much).
+
+    `splits`: timestamps where a bucket is cut in two (epoch starts), so values from before and
+    after don't mix: an epoch-scoped counter's last value of the old epoch and first of the new
+    one become separate points, on either side of the line."""
     aggs = [f"{AGGREGATIONS.get(c, 'AVG')}({c})" for c in cols]
-    sql = (f"SELECT CAST(ts / ? AS INTEGER) * ? AS t, {','.join(aggs)} FROM {table} "
-           f"WHERE ts >= ? GROUP BY t ORDER BY t")
-    rows = conn.execute(sql, (bucket, bucket, since)).fetchall()
-    out = {"t": [r[0] for r in rows]}
+    splits = [float(s) for s in splits if isinstance(s, (int, float))]
+    # (No split term when there are no splits: a bare number in GROUP BY means a column index.)
+    part = ", " + " + ".join(["(ts >= ?)"] * len(splits)) if splits else ""
+    sql = (f"SELECT AVG(ts) AS x, {','.join(aggs)} FROM {table} WHERE ts >= ? "
+           f"GROUP BY CAST(ts / ? AS INTEGER){part} ORDER BY x")
+    rows = conn.execute(sql, (since, bucket, *splits)).fetchall()
+    out = {"t": [round(r[0], 3) for r in rows]}
     for i, c in enumerate(cols):
         # Non-numeric values (e.g. text stored from a misbehaving RPC) become gaps instead of errors.
         out[c] = [round(r[i + 1], 4) if isinstance(r[i + 1], (int, float)) else None for r in rows]

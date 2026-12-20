@@ -173,13 +173,17 @@ class NearModule(Module):
     def metrics(self, conn, since, bucket):
         ping_bucket = max(bucket, int(self.config.get("ping_interval_seconds")))
         metrics_bucket = max(bucket, int(self.config.get("metrics_interval_seconds")))
+        epochs = epoch_marks(conn, since)
+        # Buckets are cut at each epoch start, so nothing from the old epoch is drawn after the
+        # epoch line (or from the new one before it).
+        splits = [m["ts"] for m in epochs]
         return {
-            "near": db_query(conn, "near", NEAR_COLS, since, bucket),
+            "near": db_query(conn, "near", NEAR_COLS, since, bucket, splits),
             "versions": version_changes(conn, since),
-            "epochs": epoch_marks(conn, since),
+            "epochs": epochs,
             "logs": self.logs.series(conn, since, max(bucket, 60)),
-            "ping": {**db_query(conn, "ping_rounds", PING_COLS, since, ping_bucket), "bucket": ping_bucket},
-            "neard": {**db_query(conn, "neard", NEARD_COLS, since, metrics_bucket), "bucket": metrics_bucket},
+            "ping": {**db_query(conn, "ping_rounds", PING_COLS, since, ping_bucket, splits), "bucket": ping_bucket},
+            "neard": {**db_query(conn, "neard", NEARD_COLS, since, metrics_bucket, splits), "bucket": metrics_bucket},
         }
 
     # ---------------------------------------------------------------- routes

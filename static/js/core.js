@@ -158,7 +158,9 @@ function buildCard(def) {
     type: "line",
     data: { datasets: def.series.map(s => ({ label: s.label, data: [], parsing: false, spanGaps: false,
       borderWidth: 2, pointRadius: 0, pointHoverRadius: 4, pointHitRadius: 8,
-      tension: def.stepped ? 0 : 0.15, stepped: def.stepped || false,
+      // Points sit at the average time of their samples (see db_query), so a stepped value is
+      // drawn from halfway to the previous point to halfway to the next: its own bucket.
+      tension: def.stepped ? 0 : 0.15, stepped: def.stepped ? "middle" : false,
       fill: def.series.length === 1 ? "origin" : false })) },
     options: {
       animation: false, maintainAspectRatio: false, normalized: true,
@@ -206,11 +208,17 @@ function themeCharts() {
   }
 }
 
-// Insert null points where samples are missing so lines break across outages.
-function toPoints(ts, ys, bucket, scale = 1) {
+// Insert null points where samples are missing so lines break across outages, and (for
+// epoch-scoped values, `breaks` = epoch marks) at each epoch start, so the old epoch's line ends
+// before the epoch line and the new one starts after it instead of a slope joining them.
+function toPoints(ts, ys, bucket, scale = 1, breaks = null) {
   const out = [];
   for (let i = 0; i < ts.length; i++) {
     if (i > 0 && ts[i] - ts[i - 1] > bucket * 2.5) out.push({ x: (ts[i - 1] + bucket) * 1000, y: null });
+    else if (i > 0 && breaks) {
+      const m = breaks.find(b => b.ts > ts[i - 1] && b.ts <= ts[i]);
+      if (m) out.push({ x: m.ts * 1000, y: null });
+    }
     out.push({ x: ts[i] * 1000, y: isNum(ys[i]) ? ys[i] * scale : null });
   }
   return out;
@@ -241,7 +249,7 @@ function renderCharts(data) {
     let any = false;
     def.chart.data.datasets.forEach((ds, i) => {
       const s = def.series[i];
-      ds.data = toPoints(ts, src[s.key], src.bucket || data.bucket, s.scale || 1);
+      ds.data = toPoints(ts, src[s.key], src.bucket || data.bucket, s.scale || 1, def.epochReset ? epochMarks : null);
       if (ds.data.some(p => p.y !== null)) any = true;
     });
     def.chart.options.scales.x.min = (data.now - range) * 1000;

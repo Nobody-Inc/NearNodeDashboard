@@ -284,7 +284,9 @@ class LogCollector:
             ts = range(start, int(time.time()) + 1, bucket)
         else:
             ts = sorted(rows)
+        now = time.time()
         for t in ts:
             w, e = rows.get(t, (0, 0))
-            out["t"].append(t); out["warn"].append(w); out["error"].append(e)
+            # Drawn at the middle of its bucket (like db_query's points), never in the future.
+            out["t"].append(min(t + bucket / 2, now)); out["warn"].append(w); out["error"].append(e)
         return out

@@ -28,6 +28,9 @@ PEER_COLS = {"peer_joins", "peer_leaves"}
 VALIDATOR_COLS = set(NEAR_COLS) - NODE_COLS - PEER_COLS
 
 NETWORK_INFO_MIN_SEC = 10   # /network_info is fetched at most this often (matters in 1s mode)
+# After a new epoch starts, the validators data still describes the old epoch until it is fetched
+# again; retry this often until it matches (instead of waiting a whole validators interval).
+VALIDATORS_EPOCH_RETRY_SEC = 15
 
 # A node counts as "synced" when RPC answers, it isn't syncing, and its head block is this fresh.
 SYNC_LAG_THRESHOLD_SEC = 30
@@ -79,6 +82,7 @@ class NearCollector:
         self.epoch_length_url = None
         self.epoch_retry_at = 0.0
         self.validators_fetched_at = None
+        self._epoch_start_seen = None   # epoch_start_height from the previous /status
         self._val_gen = 0           # bumped whenever validator data is discarded
         self._last_url = None
         self._last_vurl = None
@@ -235,6 +239,10 @@ class NearCollector:
                 latest["network_info_error"] = str(e)
 
         start = latest["epoch_start_height"]
+        if start is not None and self._epoch_start_seen is not None and start != self._epoch_start_seen:
+            self.validators_t = 0   # a new epoch: fetch the validators data now, not up to an interval later
+        if start is not None:
+            self._epoch_start_seen = start
         epoch_len = self._epoch_length(url) if on_val else None
         if start and height and epoch_len:
             row["epoch_progress_pct"] = min(100.0, max(0.0, (height - start) / epoch_len * 100))
@@ -264,7 +272,14 @@ class NearCollector:
                 extra = {}
                 self._val_stats = (self._validator_stats(self.validators, account, extra), extra)
                 self._val_stats_key = key
-            row.update(self._val_stats[0])
+            # Until the validators data is for the epoch /status reports, its numbers are the old
+            # epoch's: storing them would draw the old epoch's values after the epoch line.
+            v_start = as_int(self.validators.get("epoch_start_height"))
+            if start is not None and v_start is not None and v_start != start:
+                latest["validators_epoch_pending"] = True
+                self.validators_t = min(self.validators_t, now - v_interval + VALIDATORS_EPOCH_RETRY_SEC)
+            else:
+                row.update(self._val_stats[0])
             latest.update(self._val_stats[1])
         self.latest = latest
         return now, row
