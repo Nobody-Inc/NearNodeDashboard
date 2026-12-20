@@ -1,0 +1,181 @@
+#!/usr/bin/python3 -I
+"""Near Node Dashboard peer blocker: the one privileged action the dashboard can take.
+
+Installed root-owned at /usr/local/sbin/near-dashboard-peer-block by `install.sh
+--with-peer-blocking`, which also adds a sudoers rule letting the dashboard's service user run it
+(and nothing else) as root. Everything it is given is validated here, because sudo passes any
+arguments through.
+
+It blocks a peer's IP in the host firewall without restarting neard: the IP goes into an nftables
+set in this tool's own table (`inet near_dashboard`; no other table is ever touched), with a
+timeout, so the block removes itself. Live connections to that IP are then closed with `ss -K`.
+Nothing is persisted: a reboot clears all blocks.
+
+Usage (prints one line of JSON; exit code 0 on success, 2 on error):
+    near-dashboard-peer-block [--dry-run] block <ip> <seconds>     seconds: 60-604800
+    near-dashboard-peer-block [--dry-run] unblock <ip>
+    near-dashboard-peer-block [--dry-run] list
+    near-dashboard-peer-block [--dry-run] status
+--dry-run prints the commands it would run instead of running them (no root needed)."""
+
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+
+TABLE = "near_dashboard"
+MIN_SECONDS, MAX_SECONDS = 60, 7 * 86400
+MAX_ENTRIES = 64
+# sudo resets the environment; use a fixed PATH so only the system's own tools are run.
+os.environ["PATH"] = "/usr/sbin:/usr/bin:/sbin:/bin"
+
+RULESET = f"""table inet {TABLE} {{
+    set blocked4 {{ type ipv4_addr; flags timeout; size {MAX_ENTRIES}; }}
+    set blocked6 {{ type ipv6_addr; flags timeout; size {MAX_ENTRIES}; }}
+    chain input {{
+        type filter hook input priority filter - 10; policy accept;
+        ip saddr @blocked4 drop
+        ip6 saddr @blocked6 drop
+    }}
+    chain output {{
+        type filter hook output priority filter - 10; policy accept;
+        ip daddr @blocked4 drop
+        ip6 daddr @blocked6 drop
+    }}
+}}
+"""
+
+DRY_RUN = False
+
+
+class Refused(Exception):
+    pass
+
+
+def run(cmd, stdin=None, check=True):
+    if DRY_RUN:
+        print("[dry-run] " + " ".join(cmd) + (f" <<< {stdin.strip()!r}" if stdin else ""), file=sys.stderr)
+        return ""
+    r = subprocess.run(cmd, input=stdin, capture_output=True, text=True, timeout=20)
+    if check and r.returncode != 0:
+        raise Refused(f"{cmd[0]} failed: {(r.stderr or r.stdout).strip()[:300]}")
+    return r.stdout if r.returncode == 0 else None
+
+
+def own_addresses():
+    out = run(["ip", "-j", "addr", "show"], check=False) if not DRY_RUN else "[]"
+    try:
+        return {str(ipaddress.ip_address(a["local"].split("%")[0]))
+                for i in json.loads(out or "[]") for a in i.get("addr_info", []) if a.get("local")}
+    except (ValueError, KeyError, TypeError):
+        return set()
+
+
+def parse_ip(value):
+    try:
+        ip = ipaddress.ip_address(value)
+    except ValueError:
+        raise Refused(f"not an IP address: {value!r}")
+    if ip.version == 6 and ip.ipv4_mapped:
+        ip = ip.ipv4_mapped
+    if ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved:
+        raise Refused(f"refusing to block {ip}: not a peer address")
+    if str(ip) in own_addresses():
+        raise Refused(f"refusing to block {ip}: it's one of this machine's own addresses")
+    return ip
+
+
+def set_name(ip):
+    return "blocked4" if ip.version == 4 else "blocked6"
+
+
+def ensure_table():
+    if DRY_RUN or run(["nft", "list", "table", "inet", TABLE], check=False) is None:
+        run(["nft", "-f", "-"], stdin=RULESET)
+
+
+def connections(ip):
+    out = run(["ss", "-Htn", "dst", str(ip)], check=False)
+    return len([line for line in (out or "").splitlines() if line.strip()])
+
+
+def cmd_block(ip, seconds):
+    try:
+        seconds = int(seconds)
+    except ValueError:
+        raise Refused("seconds must be a whole number")
+    if not MIN_SECONDS <= seconds <= MAX_SECONDS:
+        raise Refused(f"seconds must be between {MIN_SECONDS} and {MAX_SECONDS}")
+    ensure_table()
+    elem = f"{{ {ip} }}"
+    run(["nft", "delete", "element", "inet", TABLE, set_name(ip), elem], check=False)  # refresh the timeout
+    run(["nft", "add", "element", "inet", TABLE, set_name(ip), f"{{ {ip} timeout {seconds}s }}"])
+    before = connections(ip)
+    run(["ss", "-K", "dst", str(ip)], check=False)
+    after = connections(ip)
+    return {"ok": True, "ip": str(ip), "seconds": seconds, "connections": before,
+            "closed": before > 0 and after == 0 if not DRY_RUN else None}
+
+
+def cmd_unblock(ip):
+    if not DRY_RUN and run(["nft", "list", "table", "inet", TABLE], check=False) is None:
+        return {"ok": True, "ip": str(ip), "was_blocked": False}
+    r = run(["nft", "delete", "element", "inet", TABLE, set_name(ip), f"{{ {ip} }}"], check=False)
+    return {"ok": True, "ip": str(ip), "was_blocked": r is not None}
+
+
+def cmd_list():
+    entries = []
+    for name in ("blocked4", "blocked6"):
+        out = run(["nft", "-j", "list", "set", "inet", TABLE, name], check=False)
+        if not out:
+            continue
+        for item in json.loads(out).get("nftables", []):
+            for e in (item.get("set") or {}).get("elem", []) or []:
+                if isinstance(e, dict) and "elem" in e:
+                    e = e["elem"]
+                    entries.append({"ip": str(e.get("val")), "expires_in": e.get("expires"), "timeout": e.get("timeout")})
+                elif isinstance(e, str):
+                    entries.append({"ip": e, "expires_in": None, "timeout": None})
+    return {"ok": True, "blocked": entries}
+
+
+def cmd_status():
+    if not DRY_RUN and os.geteuid() != 0:
+        raise Refused("must run as root (via sudo)")
+    if run(["nft", "--version"], check=False) is None and not DRY_RUN:
+        raise Refused("nft (nftables) is not installed")
+    return {"ok": True, "table": TABLE, "max_entries": MAX_ENTRIES}
+
+
+def main(argv):
+    global DRY_RUN
+    if argv[:1] == ["--dry-run"]:
+        DRY_RUN, argv = True, argv[1:]
+    if not DRY_RUN and os.geteuid() != 0:
+        raise Refused("must run as root (via sudo)")
+    usage = Refused("usage: block <ip> <seconds> | unblock <ip> | list | status")
+    if not argv:
+        raise usage
+    cmd, args = argv[0], argv[1:]
+    if cmd == "block" and len(args) == 2:
+        return cmd_block(parse_ip(args[0]), args[1])
+    if cmd == "unblock" and len(args) == 1:
+        return cmd_unblock(parse_ip(args[0]))
+    if cmd == "list" and not args:
+        return cmd_list()
+    if cmd == "status" and not args:
+        return cmd_status()
+    raise usage
+
+
+if __name__ == "__main__":
+    try:
+        print(json.dumps(main(sys.argv[1:])))
+    except Refused as e:
+        print(json.dumps({"ok": False, "error": str(e)}))
+        sys.exit(2)
+    except (OSError, subprocess.SubprocessError, ValueError) as e:
+        print(json.dumps({"ok": False, "error": f"{type(e).__name__}: {e}"}))
+        sys.exit(2)

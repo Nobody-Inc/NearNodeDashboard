@@ -13,6 +13,10 @@
 # Optional exporter (second service publishing the data for central scraping):
 #          --with-exporter  install it (kept on later upgrades)   --without-exporter  remove it
 #          --exporter-port N (default 9787)  --exporter-listen ADDR (default 0.0.0.0)
+# Optional peer blocking (lets the page disconnect a peer and block its IP in the firewall for a
+# while; also needs "peer_block_enabled": true in config.json):
+#          --with-peer-blocking  install the root-owned helper and its sudo rule (kept on upgrades)
+#          --without-peer-blocking  remove them
 set -euo pipefail
 
 SERVICE_NAME="near-node-dashboard"
@@ -31,6 +35,9 @@ EXPORTER_UNIT="/etc/systemd/system/${EXPORTER_NAME}.service"
 EXPORTER="auto"          # auto = keep it if it's already installed
 EXPORTER_PORT="9787"
 EXPORTER_LISTEN="0.0.0.0"
+PEER_BLOCK="auto"        # auto = keep it if it's already installed
+PEER_BLOCK_HELPER="/usr/local/sbin/near-dashboard-peer-block"
+SUDOERS_FILE="/etc/sudoers.d/near-node-dashboard"
 
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[33mWARNING:\033[0m %s\n' "$*" >&2; }
@@ -51,6 +58,8 @@ while [ $# -gt 0 ]; do
     --without-exporter) EXPORTER=no; shift ;;
     --exporter-port)    EXPORTER_PORT="${2:?--exporter-port needs a number}"; shift 2 ;;
     --exporter-listen)  EXPORTER_LISTEN="${2:?--exporter-listen needs an IP address}"; shift 2 ;;
+    --with-peer-blocking)    PEER_BLOCK=yes; shift ;;
+    --without-peer-blocking) PEER_BLOCK=no; shift ;;
     --dry-run)    DRY_RUN=1; shift ;;
     --uninstall)  UNINSTALL=1; shift ;;
     --purge)      PURGE=1; shift ;;
@@ -90,6 +99,11 @@ if [ "$UNINSTALL" = 1 ]; then
     say "Removing the ${EXPORTER_NAME} service"
     run systemctl disable --now "$EXPORTER_NAME" || true
     run rm -f "$EXPORTER_UNIT"
+  fi
+  if [ -f "$SUDOERS_FILE" ] || [ -f "$PEER_BLOCK_HELPER" ] || [ "$DRY_RUN" = 1 ]; then
+    say "Removing peer blocking (helper, sudo rule, firewall table)"
+    run rm -f "$SUDOERS_FILE" "$PEER_BLOCK_HELPER"
+    if command -v nft >/dev/null; then run nft delete table inet near_dashboard 2>/dev/null || true; fi
   fi
   say "Removing the ${SERVICE_NAME} service"
   if [ -f "$UNIT_FILE" ] || [ "$DRY_RUN" = 1 ]; then
@@ -297,6 +311,37 @@ else
   say "Keeping existing settings in $CONFIG"
 fi
 
+# ---------------------------------------------------------------- optional peer blocking
+# A root-owned helper that only adds/removes IPs in its own nftables set (with a timeout) and
+# closes their connections, plus one sudoers rule letting the service user run exactly that.
+if [ "$PEER_BLOCK" = "auto" ]; then
+  if [ -f "$SUDOERS_FILE" ]; then PEER_BLOCK=yes; else PEER_BLOCK=no; fi
+fi
+if [ "$PEER_BLOCK" = yes ]; then
+  if [ "$DRY_RUN" = 0 ]; then
+    command -v nft >/dev/null || die "peer blocking needs nftables: sudo apt install nftables (or re-run without --with-peer-blocking)"
+    command -v visudo >/dev/null || die "peer blocking needs sudo (visudo not found)"
+    [ -x /usr/bin/python3 ] || die "peer blocking needs /usr/bin/python3"
+  fi
+  say "Installing the peer-block helper ($PEER_BLOCK_HELPER) and its sudo rule ($SUDOERS_FILE)"
+  run install -o root -g root -m 0755 "$SRC_DIR/tools/near-dashboard-peer-block" "$PEER_BLOCK_HELPER"
+  SUDOERS_LINE="$SERVICE_USER ALL=(root) NOPASSWD: $PEER_BLOCK_HELPER"
+  if [ "$DRY_RUN" = 1 ]; then
+    run "write '$SUDOERS_LINE' to $SUDOERS_FILE (checked with visudo -cf, mode 0440)"
+  else
+    SUDOERS_TMP="$(mktemp)"
+    printf '# Near Node Dashboard: lets the dashboard block a peer IP in the firewall (install.sh --with-peer-blocking)\n%s\n' \
+      "$SUDOERS_LINE" > "$SUDOERS_TMP"
+    visudo -cqf "$SUDOERS_TMP" || { rm -f "$SUDOERS_TMP"; die "the generated sudoers rule didn't validate; nothing installed"; }
+    install -o root -g root -m 0440 "$SUDOERS_TMP" "$SUDOERS_FILE"
+    rm -f "$SUDOERS_TMP"
+  fi
+elif [ -f "$SUDOERS_FILE" ] || [ -f "$PEER_BLOCK_HELPER" ]; then
+  say "Removing peer blocking (--without-peer-blocking)"
+  run rm -f "$SUDOERS_FILE" "$PEER_BLOCK_HELPER"
+  if command -v nft >/dev/null; then run nft delete table inet near_dashboard 2>/dev/null || true; fi
+fi
+
 # ---------------------------------------------------------------- systemd unit
 say "Writing $UNIT_FILE"
 UNIT_CONTENT="[Unit]
@@ -314,6 +359,7 @@ ExecStart=$INSTALL_DIR/.venv/bin/python server.py --host $LISTEN --port $PORT --
 Restart=always
 RestartSec=5
 # Hardening: the dashboard can only write to its data folder.
+# (No NoNewPrivileges: it would stop the optional peer-block helper from running through sudo.)
 ProtectSystem=full
 ProtectHome=read-only
 PrivateTmp=true
@@ -477,6 +523,13 @@ Manage it:
     sudo systemctl restart $SERVICE_NAME
 To upgrade: git pull in $SRC_DIR, then run this installer again (settings and data are kept).
 EOF
+if [ "$PEER_BLOCK" = yes ]; then
+  echo
+  echo "Peer blocking is installed. To show the Block buttons on the page, set"
+  echo '    "peer_block_enabled": true'
+  echo "in $CONFIG, then run: sudo systemctl restart $SERVICE_NAME"
+  echo "Anyone who can reach port $PORT can then block peers (at most 5 at a time, each for peer_block_hours)."
+fi
 if [ "$EXPORTER" = yes ]; then
   echo
   echo "Exporter (for central scraping) on port $EXPORTER_PORT:"

@@ -75,9 +75,10 @@ class Request:
 
 
 def make_handler(app, hosts):
-    module_routes = {}
+    module_routes, module_actions = {}, {}
     for m in app.modules.values():
         module_routes.update(m.routes())
+        module_actions.update(m.actions())
     static_cache, static_lock = {}, threading.Lock()   # path -> (mtime_ns, size, etag, Body, CSP or None)
 
     class Handler(BaseHTTPRequestHandler):
@@ -189,7 +190,8 @@ def make_handler(app, hosts):
         def do_POST(self):
             if not self._host_ok():
                 return self._send(403, {"error": "Host not allowed"})
-            if urlparse(self.path).path != "/api/config":
+            path = urlparse(self.path).path
+            if path != "/api/config" and path not in module_actions:
                 return self._send(404, {"error": "not found"})
             # CSRF protection. Requiring a JSON content type forces browsers to send a CORS
             # preflight for cross-site requests (which this server never approves), and the
@@ -203,12 +205,19 @@ def make_handler(app, hosts):
                 length = int(self.headers.get("Content-Length", 0))
                 if not 0 <= length <= 64 * 1024:
                     raise ValueError("request body too large")
-                patch = json.loads(self.rfile.read(length) or b"{}")
-                return self._send(200, app.config.update(patch))
-            except PermissionError as e:   # read-only mode
-                return self._send(403, {"error": str(e), "read_only": True})
+                body = json.loads(self.rfile.read(length) or b"{}")
+                if path == "/api/config":
+                    return self._send(200, app.config.update(body))
+                if not isinstance(body, dict):
+                    raise ValueError("request body must be a JSON object")
+                return self._send(200, module_actions[path](Request(app, {}), body))
+            except PermissionError as e:   # read-only mode, or the action isn't enabled
+                return self._send(403, {"error": str(e), "read_only": path == "/api/config"})
             except (ValueError, TypeError) as e:
                 return self._send(400, {"error": str(e)})
+            except Exception as e:
+                print(f"[http] POST {path}: {e!r}", flush=True)
+                return self._send(500, {"error": "internal error"})
 
         def _static(self, path):
             if path in ("", "/"):

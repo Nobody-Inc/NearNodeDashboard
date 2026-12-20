@@ -16,7 +16,8 @@ from dashboard.modules.near.collector import NEAR_COLS, NearCollector, epoch_mar
 from dashboard.modules.near.hostchecks import run_host_checks
 from dashboard.modules.near.logs import LogCollector
 from dashboard.modules.near.nodemetrics import NEARD_COLS, NodeMetrics
-from dashboard.modules.near import peerimpact
+from dashboard.modules.near import peerblock, peerimpact
+from dashboard.modules.near.peerblock import PeerBlocker
 from dashboard.modules.near.peerimpact import PeerImpact
 from dashboard.modules.near.pinger import PING_COLS, Pinger
 
@@ -82,6 +83,10 @@ class NearModule(Module):
         # performance in the `window` minutes after each join is compared with before it.
         "peer_impact_enabled": Setting(True, boolean),
         "peer_impact_window_minutes": Setting(15, integer(5, 120)),
+        # Disconnect & block a peer from the page (host firewall, see peerblock.py). Only from
+        # config.json: the page can never turn it on. Also needs install.sh --with-peer-blocking.
+        "peer_block_enabled": Setting(False, boolean, page="ignore"),
+        "peer_block_hours": Setting(6, integer(1, 168)),   # blocks expire by themselves
     }
     series = {"near": NEAR_COLS, "ping_rounds": PING_COLS, "neard": NEARD_COLS}
     aggregations = {**{c: "MAX" for c in ("block_height", "epoch_height", "max_peers", "blocks_produced",
@@ -112,9 +117,9 @@ class NearModule(Module):
         # One row per change of neard version/build or protocol numbers (never pruned; it's tiny).
         """CREATE TABLE IF NOT EXISTS version_history (
         ts REAL, version TEXT, build TEXT, protocol_version INTEGER, latest_protocol_version INTEGER)""",
-    ] + peerimpact.SCHEMA
+    ] + peerimpact.SCHEMA + peerblock.SCHEMA
     retention = [f"DELETE FROM {t} WHERE ts < ?" for t in ("near", "ping_rounds", "peer_pings", "peer_events", "node_logs", "neard")] \
-        + ["DELETE FROM peers_seen WHERE connected = 0 AND last_seen < ?"] + peerimpact.RETENTION
+        + ["DELETE FROM peers_seen WHERE connected = 0 AND last_seen < ?"] + peerimpact.RETENTION + peerblock.RETENTION
 
     def __init__(self, app):
         super().__init__(app)
@@ -124,6 +129,7 @@ class NearModule(Module):
         self.logs = LogCollector(self.config)
         self.nodemetrics = NodeMetrics(self.config)
         self.impact = PeerImpact(self.config)
+        self.blocker = PeerBlocker(self.config, self.near)
         self.host_checks = {"time": None, "running": True, "items": []}  # filled once at startup
 
     def start(self, stop):
@@ -180,6 +186,12 @@ class NearModule(Module):
     def routes(self):
         return {"/api/logs": self.logs_route, "/api/shard": self.shard_route, "/api/peers": self.peers_route}
 
+    def actions(self):
+        return {"/api/peers/block": lambda req, body: req.with_conn(
+                    lambda c: self.blocker.block(c, body.get("peer_id"), body.get("reason"))),
+                "/api/peers/unblock": lambda req, body: req.with_conn(
+                    lambda c: self.blocker.unblock(c, body.get("ip")))}
+
     def _ping_stats(self, req):
         # Shared by /api/peers and /api/shard; ping data only changes once per ping round.
         return CACHE.get_or_compute(("pingstats", req.rng), lambda: req.with_conn(lambda c: self.pinger.stats(c, req.rng)))
@@ -209,6 +221,7 @@ class NearModule(Module):
                 row["ping"] = self.pinger.lookup(ping, row["ip"], row["port"])
                 row["impact"] = by_peer.get(row["peer_id"])
             cfg = self.config.snapshot()
+            table["blocking"] = req.with_conn(self.blocker.summary)
             table["impact"] = {"enabled": self.impact.enabled(), "window_minutes": cfg["peer_impact_window_minutes"],
                                "status": self.impact.status, "incidents": incidents}
             table["ping"] = {"enabled": cfg["ping_enabled"], "method": cfg["ping_method"],

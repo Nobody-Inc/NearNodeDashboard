@@ -191,6 +191,8 @@ td .muted { color: var(--muted); font-size: 12px; }
 td .mono { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 12px; }
 .tag { display: inline-block; font-size: 11px; font-weight: 600; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); color: var(--text-2); margin-left: 6px; }
 .tag.bad { color: var(--warning); border-color: var(--warning); }
+.btn.mini { padding: 1px 8px; font-size: 11px; margin-left: 6px; border-radius: 999px; }
+.btn.mini.danger { color: var(--critical); border-color: var(--critical); }
 #impactTable td.sig { line-height: 1.6; }
 .pct-warn { font-weight: 600; }
 tr.gone td { opacity: 0.55; }
@@ -392,6 +394,13 @@ tr.gone:hover td { opacity: 0.85; }
       <tbody><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
     </table>
   </div>
+  <h3 class="card-t" style="margin:18px 0 4px">Blocked peers <span class="muted" id="blockInfo" style="font-weight:400"></span></h3>
+  <div class="table-wrap" id="blockWrap" hidden>
+    <table id="blockTable">
+      <thead><tr><th>Peer</th><th>Blocked</th><th>Expires</th><th>Reason</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+  </div>
   <p class="card-s" style="margin-top:8px">Each peer join is checked once its window has passed. Performance in the window after the join is compared with the half hour before it. A signal counts only if it got clearly worse (both by an amount and by a ratio), wasn't already getting worse in the 5 minutes before the join, and the peer stayed for at least half the window. This shows timing, not cause. It's strongest when a peer does it repeatedly, or performance recovers when it leaves. ⚠ on a peer's name marks one with incidents in the selected range.</p>
   <p class="card-s" style="margin-top:8px">Names come from matching each peer's node key against <code>known_producers</code>. Peers that aren't validators have no name. Block, chunk and endorsement figures are for the current epoch (produced ÷ expected). ⚠ means below 95%, ✕ means below 80%. Ping columns cover the selected time range and are measured from this server. <span id="pingInfo"></span></p>
   </div>
@@ -549,6 +558,11 @@ tr.gone:hover td { opacity: 0.85; }
         <input type="number" id="c-piwin" name="peer_impact_window_minutes" min="5" max="120" required>
         <small>neard metrics need at least 3 reads in this window.</small>
       </div>
+    </div>
+    <div class="field" data-module="near">
+      <label for="c-pbh">Block peers for (hours)</label>
+      <input type="number" id="c-pbh" name="peer_block_hours" min="1" max="168" required>
+      <small>For Peers → Block. Blocks expire by themselves. Blocking itself is turned on only in config.json (peer_block_enabled).</small>
     </div>
     <div class="row2" data-module="near">
       <div class="field" data-module="near">

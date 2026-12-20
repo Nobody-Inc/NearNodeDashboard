@@ -212,6 +212,7 @@ function renderPeers() {
   const tbody = document.querySelector("#peerTable tbody");
   if (!peers) return;
   renderImpact();
+  renderBlocks();
   const q = document.getElementById("peerSearch").value.trim().toLowerCase();
   const onlyV = document.getElementById("peerValidatorsOnly").checked;
   const showGone = document.getElementById("peerShowGone").checked;
@@ -242,6 +243,8 @@ function renderPeers() {
     const im = p.impact;
     const tag = (im ? `<span class="tag bad" title="${esc(`Performance got worse after this peer joined (${im.incidents}× in range` +
         (im.recovered ? `, recovered after it left ${im.recovered}×` : "") + `): ${im.signals.join(", ")}`)}">⚠ slowdown after join${im.incidents > 1 ? ` ×${im.incidents}` : ""}</span>` : "") +
+      (blockedIps().has(p.ip) ? `<span class="tag bad">blocked</span>` : "") +
+      (p.connected ? blockButton(p.peer_id) : "") +
       (!p.connected ? `<span class="tag">disconnected</span>` : "") +
       (p.validator === "next" ? `<span class="tag">next epoch</span>` : p.slashed ? `<span class="tag">slashed</span>` : "");
     const name = p.account_id ? `${esc(p.account_id)}${tag}`
@@ -266,6 +269,68 @@ function fmtSignal(v, unit) {
   if (!isNum(v)) return "—";
   return unit === "ms" ? fmtMs(v) : unit === "%" ? fmtPct(v, 1) : unit === "s" ? fmtDur(v) : `${fmtNum(v, 1)} ${esc(unit)}`;
 }
+// ---------------------------------------------------------------- disconnect & block (peerblock.py)
+const blockedIps = () => new Set((peers?.blocking?.blocked || []).map(b => b.ip));
+function blockButton(peerId, incident) {
+  if (!peers?.blocking?.available || !peerId) return "";
+  return `<button class="btn mini danger" data-block="${esc(peerId)}"${incident ? ` data-incident="${esc(incident.ts)}"` : ""}
+    title="Disconnect this peer and block its IP in the firewall for ${esc(peers.blocking.hours)} h">Block</button>`;
+}
+function renderBlocks() {
+  const b = peers?.blocking, info = document.getElementById("blockInfo"), wrap = document.getElementById("blockWrap");
+  if (!b || !info) return;
+  info.textContent = !b.available ? `· ${b.reason || "off"}` : b.error ? `· error: ${b.error}`
+    : `· blocks last ${b.hours} h and expire by themselves; at most 5 at a time`;
+  wrap.hidden = !b.available || !b.blocked.length;
+  if (!b.available) return;
+  const now = Date.now() / 1000;
+  document.querySelector("#blockTable tbody").innerHTML = b.blocked.map(x => `<tr>
+    <td>${x.account_id ? esc(x.account_id) : `<span class="muted">unknown</span>`}<br><span class="muted mono">${esc(x.ip)}</span></td>
+    <td>${x.since ? fmtDur(now - x.since) + " ago" : "—"}</td>
+    <td>${x.expires ? "in " + fmtDur(Math.max(0, x.expires - now)) : "—"}</td>
+    <td class="detail">${esc(x.reason || "")}</td>
+    <td><button class="btn mini" data-unblock="${esc(x.ip)}">Unblock</button></td>
+  </tr>`).join("");
+}
+async function postJSON(url, body) {
+  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const out = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(out.error || `${url} returned HTTP ${r.status}`);
+  return out;
+}
+async function refreshPeers() {
+  try { peers = await getJSON(`/api/peers?range=${rangeSeconds()}`); renderPeers(); } catch {}
+}
+async function onBlockClick(e) {
+  const blk = e.target.closest("button[data-block]"), unb = e.target.closest("button[data-unblock]");
+  if (!blk && !unb) return;
+  e.stopPropagation();
+  if (unb) {
+    if (!confirm(`Unblock ${unb.dataset.unblock}? neard may reconnect to it.`)) return;
+    try { await postJSON("/api/peers/unblock", { ip: unb.dataset.unblock }); } catch (err) { alert("Unblock failed: " + err.message); }
+    return refreshPeers();
+  }
+  const p = (peers.peers || []).find(x => x.peer_id === blk.dataset.block) || {};
+  const inc = blk.dataset.incident ? peers.impact?.incidents.find(i => String(i.ts) === blk.dataset.incident && i.peer_id === p.peer_id) : null;
+  const name = p.account_id || "an unnamed peer";
+  const msg = `Disconnect ${name} (${p.ip}) and block its IP in this host's firewall for ${peers.blocking.hours} hours?\n\n` +
+    (p.validator ? `⚠ This peer is a validator${p.validator === "next" ? " (next epoch)" : ""}. Blocking it can cut a direct route ` +
+      `to it for chunks and endorsements.\n\n` : "") +
+    (p.impact || inc ? "Note: a slowdown after a peer joined shows timing, not proof that the peer caused it. " +
+      "After the block, the incident records whether the node got better.\n\n" : "") +
+    "The block expires by itself; you can unblock it sooner under Peers → Blocked peers.";
+  if (!confirm(msg)) return;
+  const reason = inc ? "slowdown after join: " + inc.signals.map(s => s.label).join(", ")
+    : p.impact ? "slowdown after join (" + p.impact.signals.join(", ") + ")" : "blocked from the peers table";
+  try {
+    const r = await postJSON("/api/peers/block", { peer_id: p.peer_id, reason });
+    if (r.other_peers_on_ip > 0) alert(`Blocked. ${r.other_peers_on_ip} other peer(s) on ${r.ip} are blocked too (same IP address).`);
+    else if (r.closed === false) alert("Blocked. The connection couldn't be closed right away; neard will drop it when it times out.");
+  } catch (err) { alert("Block failed: " + err.message); }
+  refreshPeers();
+}
+for (const id of ["peerTable", "impactTable", "blockTable"]) document.getElementById(id).addEventListener("click", onBlockClick);
+
 function renderImpact() {
   const tbody = document.querySelector("#impactTable tbody"), info = document.getElementById("impactInfo");
   const im = peers?.impact;
@@ -280,7 +345,7 @@ function renderImpact() {
   tbody.innerHTML = im.incidents.map(i => {
     const p = names[i.peer_id];
     const name = i.account_id || p?.account_id;
-    const now = p?.connected ? `<span class="tag bad">connected now</span>` : "";
+    const now = p?.connected ? `<span class="tag bad">connected now</span>${blockButton(i.peer_id, i)}` : "";
     const sigs = i.signals.map(s => `${esc(s.label)}: ${fmtSignal(s.baseline, s.unit)} → <b>${fmtSignal(s.after, s.unit)}</b>`).join("<br>");
     const ago = i.left_ts != null ? `<br><span class="muted">left ${fmtDur(Date.now() / 1000 - i.left_ts)} ago</span>` : "";
     const left = i.left_ts == null ? `<span class="muted">${p?.connected ? "still connected" : "not yet checked"}</span>`

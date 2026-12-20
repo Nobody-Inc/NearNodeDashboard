@@ -166,6 +166,21 @@ neard's own metrics are read from its Prometheus endpoint (`<rpc_url>/metrics`) 
 
 A warning alert fires for a peer that is connected now and either came before a slowdown twice in 24 hours, or the node recovered after it left a previous time. A single clear incident in the last hour is an info alert. The neard-metrics signals need at least 3 `/metrics` reads in the window, so keep `metrics_interval_seconds` at or below a third of it.
 
+**Disconnecting a peer (optional).** neard can't disconnect or ban a peer through its RPC, and its `network.blacklist` needs a restart. So the dashboard can block a peer in the **host firewall** instead, without touching neard. A **Block** button on a peer (in the peers table and in *Joined before a slowdown*) adds its IP to an nftables set owned by the dashboard (`table inet near_dashboard`; no other rules are touched) and closes its connection. The block expires by itself after `peer_block_hours` (6). *Peers → Blocked peers* lists current blocks, with **Unblock**. After a block, the incident records whether the node got better once the peer was gone. It's off by default; to turn it on:
+
+1. Re-run the installer with `--with-peer-blocking` (needs `nftables`). This installs a small root-owned helper at `/usr/local/sbin/near-dashboard-peer-block` that can only block or unblock one validated IP at a time, plus one sudoers rule (`/etc/sudoers.d/near-node-dashboard`) letting the service user run exactly that helper. `--without-peer-blocking` (or `--uninstall`) removes both, along with the firewall table.
+2. Set `"peer_block_enabled": true` in `config.json` and restart the dashboard. The web page can't turn this on.
+
+Limits:
+- It only works when the dashboard runs on the neard host.
+- At most 5 peers can be blocked at once.
+- A block is refused if it would leave fewer than 10 active peers.
+- Blocks must be at least 10 s apart.
+- Blocking an IP blocks every peer on that IP.
+- A reboot clears all blocks.
+- Each action is written to the service log.
+- The dashboard has no login, so once this is on, anyone who can reach its port can block peers within these limits. Restrict the port with a firewall.
+
 Every chart marks the start of each new epoch in the selected range with a dashed vertical line labelled with the epoch number, so you can see whether a change lines up with an epoch boundary.
 
 ## Host health: USE, RED and alerts
@@ -245,6 +260,8 @@ Cheap metrics are sampled with every collection; slower checks run on their own 
 | `ping_timeout_ms` | `2000` | How long to wait before counting a ping as lost |
 | `peer_impact_enabled` | `true` | Flag peers whose connection is followed by the node getting slower (needs `collect_peers`; see [What it collects](#what-it-collects)) |
 | `peer_impact_window_minutes` | `15` | How long after each join to watch, compared with the half hour before it (5–120) |
+| `peer_block_enabled` | `false` | Show **Block** buttons that disconnect a peer and block its IP in the host firewall. Needs `install.sh --with-peer-blocking`. Can only be set in `config.json` |
+| `peer_block_hours` | `6` | How long a block lasts before it expires by itself (1–168) |
 
 Command-line options: `--host` (bind address, default `0.0.0.0`; `::` for IPv4+IPv6; `127.0.0.1` for local only), `--port`, `--config`, and `--allow-host NAME` (repeatable).
 

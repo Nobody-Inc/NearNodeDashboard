@@ -39,6 +39,12 @@ class Module:
         """Extra GET endpoints: {"/api/x": handler(req)}; handler returns a JSON-able object or bytes."""
         return {}
 
+    def actions(self):
+        """State-changing POST endpoints: {"/api/x": handler(req, body)}, body = the parsed JSON
+        object. They get the same Host, CSRF and size checks as /api/config. Raise PermissionError
+        (403) when the action isn't allowed, ValueError (400) for a bad request."""
+        return {}
+
     def alerts(self, ctx):
         """Active alerts: a list of dicts from dashboard.core.alerts.alert()."""
         return []
